@@ -1,0 +1,220 @@
+! Abaqus Benchmarks Guide 1.3.3 - Explosively loaded cylindrical panel (Elmer version, initial-velocity load)
+! Half model, 3D solid (hex20), transient, finite strain, elastic-perfectly-plastic Al 6061-T6.
+!
+! Lines marked  !CHECK  are the ones I could not verify against your Elmer build.
+! For the solver / UMAT keywords, copy the working versions from your mcase_strain.sif.
+!
+! Benchmark data (Abaqus Benchmarks Guide 1.3.3):
+!   E = 72.4 GPa, nu = 0.33, rho = 2672 kg/m3, von Mises, sigma_y = 303 MPa, no hardening
+!   Initial inward radial velocity 144 m/s on the loaded region (60 deg sector, 259 mm from one end)
+!   Peak deflection at ~400 us; reference (y = 159.5 mm, centreline):
+!   experiment 31.8 mm, Abaqus/Explicit S4R 32x64 30.9 mm, Abaqus/Standard S9R5 31.5 mm
+
+Header
+  CHECK KEYWORDS Warn
+  Mesh DB "." "panel"
+  Include Path ""
+  Results Directory "res_p"
+End
+
+Simulation
+  Max Output Level = 5
+  Coordinate System = Cartesian
+  Coordinate Mapping(3) = 1 2 3
+  Simulation Type = Transient
+  Steady State Max Iterations = 1
+  Output Intervals(3) = 1 1 1
+
+  Timestepping Method = Bossak
+  ! Abaqus/Standard default dynamic damping (alpha = -0.05) is similar to Bossak -0.05.
+  ! Use 0.0 for undamped average-acceleration Newmark.
+  Bossak Alpha = -0.05
+  ! Test: 3 steps of 0.2 us
+  ! Timestep Intervals = 3
+  ! Timestep Sizes = 2.0e-7
+  ! Production run (500 us, peak expected ~400 us): small steps while the impulse is absorbed
+  Timestep Intervals(3) = 50 100 220
+  Timestep Sizes(3)     = 2.0e-7 5.0e-7 2.0e-6
+ 
+  ! --- adaptive timestepping disabled for the 3-step velocity test ---
+   Adaptive Timestepping = Logical True 	!Step doubling: one full step vs. two half steps. Each Timestep Sizes step is split into substeps.
+   Adaptive Time Error = Real 0.05
+   ! Adaptive Nonlinear Iterations = 6  ! held the step at 1e-5 near the neck 	!required 	Tolerance: rtol (weighted) or relative norm change (norm).
+   Adaptive Safety Factor = Real 0.9 	!Next step: dt·safety·err^(−1/(p+1)).
+   Adaptive Initial Timestep = Real 0.001
+   Adaptive Max Timestep = Real 0.001 	!Largest substep (at most dt).
+   Adaptive Min Timestep = Real 1e-8 	!Smallest substep; accepted with a warning.
+   Adaptive Increase Coefficient = Real 2.0 !	Max growth factor per step.
+   Adaptive Decrease Coefficient = Real 0.5 !	Max shrink factor per step.
+   Adaptive Keep Smallest = Integer 3 	! Steps after a rejection before growing again.
+   Adaptive Rough Timestep = Logical False !	Last substep may overshoot; true time kept, next step shortened.
+   Adaptive Reject Not Converged = Logical True !	Split a short remainder into two equal substeps.
+
+
+End
+
+Constants
+  Gravity(4) = 0 -1 0 9.81
+  Stefan Boltzmann = 5.67e-08
+End
+
+Body 1
+  Name = "Loaded"
+  Target Bodies(1) = 1
+  Equation = 1
+  Material = 1
+  Initial Condition = 1
+End
+
+Body 2
+  Name = "Unloaded"
+  Target Bodies(1) = 2
+  Equation = 1
+  Material = 1
+  Initial Condition = 2
+End
+
+Equation 1
+  Name = "Elasticity"
+  Active Solvers(1) = 1 
+End
+
+Material 1
+  Name = "Al6061-T6"
+  Density = 2672.0
+!  Youngs Modulus = 72.4e9
+  Poisson Ratio = 0.33
+  !   yield stress           = 303.0e6 Pa, zero hardening
+  !   yield strain (303e6/E) = 4.1851e-3
+  !   point-wise table (routine `plastic`, nu first):  nu = 0.33
+  !       strain   stress
+  !       4.1851e-3  303.0e6
+  !       1.0        303.0e6     ! flat -> perfectly plastic
+
+  Number of Material Constants = Integer 5
+  Number of State Variables = Integer 14
+ ! List material constants as {}:
+Material Constants(5) = Real 0.33 4.1851e-3 303.0e6 1.0 303.0e6
+!Material Constants(5) = Real 0.33 1.0e-2 7.24e8 1.0 7.24e10
+UMAT Subroutine = File "UMATLib" "fplastic"
+UMAT Tangent = String "Jaumann"  ! DDSDDE of fplastic follows the Abaqus convention
+End
+
+! ---- Initial conditions: inward radial velocity 144 m/s on the loaded body only
+! The factor (tx(1) > 1e-6) keeps the clamped face y = 0 at rest: a clamped node must not
+! carry an initial velocity (through the mass matrix it acts like an impulse on its neighbours).
+Initial Condition 1
+  ! tx(0) = x, tx(1) = y, tx(2) = z ; axis of the cylinder is y
+  Displacement 1 Velocity = Variable Coordinate
+    Real MATC "-144.0*tx(0)/sqrt(tx(0)*tx(0)+tx(2)*tx(2))*(tx(1) > 1.0e-6)"
+  Displacement 2 Velocity = Real 0.0
+  Displacement 3 Velocity = Variable Coordinate
+    Real MATC "-144.0*tx(2)/sqrt(tx(0)*tx(0)+tx(2)*tx(2))*(tx(1) > 1.0e-6)"
+End
+
+Initial Condition 2
+  Displacement 1 Velocity = real 0.0                      !CHECK
+  Displacement 2 Velocity = real 0.0
+  Displacement 3 Velocity = real 0.0
+End
+
+! ---- Solvers
+Solver 1
+  Equation = Nonlinear elasticity
+
+  Variable = -dofs 3 Displacement
+  Calculate Strains = True
+  Procedure = "ElasticSolve" "ElasticSolver"
+
+  Nonlinear System Linesearch = True
+
+  Calculate Principal = True
+  Calculate Stresses = True
+
+  Exec Solver = Always
+
+  Steady State Convergence Tolerance = 1.0e-5
+
+  Nonlinear System Convergence Tolerance = 1.0e-5  ! relative to the reaction forces
+  Nonlinear System Max Iterations = 100
+  Nonlinear System Newton After Iterations = 1
+  Nonlinear System Newton After Tolerance = 1.0e-3
+  Nonlinear System Relaxation Factor = 1
+!Nonlinear System Linesearch = False
+  Optimize Bandwidth = True
+
+  Linear System Solver = Direct
+  Linear System Direct Method = umfpack
+
+  stress: Linear System Use Hypre = Logical False
+  stress: Linear System Preconditioning = ILU0
+  strain: Linear System Use Hypre = Logical False
+  strain: Linear System Iterative Method = BiCGStabL
+  strain: Linear System Preconditioning = ILU0
+  stress: Linear System Iterative Method = BiCGStabL
+
+  Linear System Abort Not Converged = False
+  Linear System Residual Output = 10
+  Linear System Precondition Recompute = 1
+  
+  Output State Variables = Logical True 
+  Calculate Loads = Logical True
+  Large Deflection = Logical True
+
+  ! 2x2x2 points on the 20-node hexahedra: as CalculiX C3D20R
+  Element Integration Points = "-brick 8"
+  output state variables = logical true
+  Time Derivative Order = 2
+End
+
+! Centreline deflection history: mid-surface point, theta = 0, y = 159.5 mm
+Solver 2
+  Exec Solver = After Timestep
+  Equation = "Save deflection"
+  Procedure = "SaveData" "SaveScalars"
+  Filename = "deflection.dat"
+  Variable 1 = Time
+  Variable 2 = Displacement 1
+  Save Coordinates(1,3) = 0.0746 0.1595 0.0          !CHECK keyword in your version
+End
+
+Solver 3
+  Exec Solver = After Timestep
+  Equation = "ResultOutput"
+  Procedure = "ResultOutputSolve" "ResultOutputSolver"
+  Output File Name = "panel"
+  Vtu Format = Logical True
+  Single Precision = Logical True
+  Save Geometry Ids = Logical True
+End
+
+! ---- Boundary conditions
+Boundary Condition 1
+  Name = "Symmetry z=0"
+  Target Boundaries(1) = 1
+  Displacement 3 = 0.0
+End
+
+Boundary Condition 2
+  Name = "Clamped y=0"
+  Target Boundaries(1) = 2
+  Displacement 1 = 0.0
+  Displacement 2 = 0.0
+  Displacement 3 = 0.0
+End
+
+Boundary Condition 3
+  Name = "Clamped y=L"
+  Target Boundaries(1) = 3
+  Displacement 1 = 0.0
+  Displacement 2 = 0.0
+  Displacement 3 = 0.0
+End
+
+Boundary Condition 4
+  Name = "Clamped theta=60"
+  Target Boundaries(1) = 4
+  Displacement 1 = 0.0
+  Displacement 2 = 0.0
+  Displacement 3 = 0.0
+End
